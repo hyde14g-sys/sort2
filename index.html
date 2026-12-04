@@ -88,7 +88,7 @@
 </head>
 <body>
 <header>
-  <h1>📦 分貨 <small>v2.13</small></h1>
+  <h1>📦 分貨 <small>v2.14</small></h1>
   <span id="qBadge">☁️ 0</span>
   <select id="weekSel" onchange="changeWeek(this.value)"></select>
 </header>
@@ -155,7 +155,13 @@
   </div>
   <div id="mDetail" style="display:none">
     <div class="card">
-      <div class="row"><button style="flex:none" onclick="closeCustomer()">←</button><b id="dName" style="font-size:1.15rem"></b></div>
+      <div class="row"><button style="flex:none" onclick="closeCustomer()">←</button><b id="dName" style="font-size:1.15rem"></b><button style="flex:none;margin-left:auto" onclick="openMoveCust()">🔀 改開這位客戶</button></div>
+      <div id="moveBox" style="display:none;margin-top:10px;padding:10px;border:2px solid #f5c542;border-radius:10px">
+        <div style="font-weight:700;color:#f5c542">把這位本週「未開單」的照片，全部改到哪位客戶？</div>
+        <input id="moveInput" placeholder="輸入客戶名字的第一個字" style="margin-top:8px;width:100%" oninput="renderMoveList()" autocomplete="off">
+        <div id="moveList" style="margin-top:6px"></div>
+        <button style="margin-top:8px" onclick="$('moveBox').style.display='none'">✕ 取消</button>
+      </div>
       <div class="muted" id="dInfo" style="margin-top:8px"></div>
       <div id="dFb"></div>
       <div class="chips" id="groupChips"></div>
@@ -1138,6 +1144,60 @@ async function renameItem(i) {
   resetMerge(); renderDetail();
   toast(`已把 ${r.done.length} 件改到「${nn}」`);
   if (r.skipped.length) alert(`有 ${r.skipped.length} 件沒有改：\n` + r.skipped.map(x => '· ' + x.why).join('\n'));
+}
+// v2.14 改開這位客戶：輸入第一個字 → 列出已入檔的客戶 → 選了就把本週未開單的照片全部改到那個名字
+function knownCustomers() {
+  const set = new Set();
+  Object.entries((weekData && weekData.counts) || {}).forEach(([k, v]) => { if ((v.n || 0) > 0) set.add(k); });
+  Object.values(window.sortFb || {}).forEach(v => { if (v && v.disp) set.add(v.disp); });
+  Object.entries(window.sortAliases || {}).forEach(([k, v]) => { set.add(k); if (v) set.add(v); });
+  set.delete(dName);
+  return [...set];
+}
+function openMoveCust() {
+  const n = dItems.filter(x => x.week === week && !x.billedOrder).length;
+  if (!n) return alert('這位本週沒有「未開單」的照片可以改');
+  $('moveBox').style.display = 'block'; $('moveInput').value = ''; renderMoveList(); $('moveInput').focus();
+}
+function renderMoveList() {
+  const q = $('moveInput').value.trim();
+  if (!q) { $('moveList').innerHTML = '<div class="muted">輸入第一個字就會跳出客戶名字</div>'; return; }
+  const all = knownCustomers(), cnt = (weekData && weekData.counts) || {};
+  const hit = all.filter(x => x.startsWith(q)).concat(all.filter(x => !x.startsWith(q) && x.includes(q))).slice(0, 20);
+  const row = (name, tag) => `<div class="cust" data-movecust="${esc(name)}"><span class="n">${esc(name)}${tag || ''}</span><span class="muted">${cnt[name] && cnt[name].n > 0 ? '本週 ' + cnt[name].n + ' 件' : ''}</span></div>`;
+  $('moveList').innerHTML = hit.map(x => row(x)).join('') + ((all.includes(q) || q.length < 2) ? '' : row(q, '　<span class="muted">（新名字）</span>'));
+}
+document.addEventListener('click', e => { const c = e.target.closest('[data-movecust]'); if (c) { e.stopPropagation(); moveCustomer(c.dataset.movecust); } }, true);
+async function moveCustomer(nn) {
+  const from = dName, its = dItems.filter(x => x.week === week && !x.billedOrder);
+  const billed = dItems.filter(x => x.week === week && x.billedOrder).length;
+  if (!its.length) return;
+  const sum = its.reduce((s, x) => s + x.price, 0);
+  if (!confirm(`把「${from}」本週未開單 ${its.length} 件 ${money(sum)}
+全部改到「${nn}」？` + (billed ? `\n（已開單的 ${billed} 件不會動）` : '') + ((weekData && weekData.counts && weekData.counts[nn] && weekData.counts[nn].n > 0) ? `
+
+⚠️「${nn}」本週已經有照片，會合在一起` : ''))) return;
+  const keys = [...new Set(its.map(x => x.fbKey).filter(Boolean))];
+  const remember = keys.length > 0 && confirm(`以後掃到這位的 FB 帳號（${keys.length} 個），都叫「${nn}」嗎？
+（按取消＝只改這次的照片，以後掃到還是叫「${from}」）`);
+  $('moveBox').style.display = 'none';
+  let r;
+  try { r = await window.sortApi.renameItems(its.map(x => x.id), nn); }
+  catch (e) { return alert('改客戶失敗：' + e.message + '\n（網路不穩時可能其實已經改好了；直接再做一次，不會重複算）'); }
+  if (remember) for (const k of keys) {
+    const old = (window.sortFb || {})[k], it = its.find(x => x.fbKey === k);
+    try { await window.sortApi.saveFb(k, { raw: (old && old.raw) || it.name, disp: nn }); }
+    catch (e) { alert('照片已改好，但「以後都叫」沒有記住：' + e.message); break; }
+  }
+  r.done.forEach(id => setLog(id, { name: nn }));
+  try {   // 新名字多了照片 → 「已傳」取消，提醒要重新傳；舊名字沒照片了 → 也取消
+    if (weekData && weekData.sent && weekData.sent[nn]) await window.sortApi.markSent(week, nn, false);
+    if (weekData && weekData.sent && weekData.sent[from] && !billed) await window.sortApi.markSent(week, from, false);
+  } catch (e) {}
+  if (r.skipped.length) alert(`有 ${r.skipped.length} 件沒有改：\n` + r.skipped.map(x => '· ' + x.why).join('\n'));
+  toast(`已把 ${r.done.length} 件改到「${nn}」`);
+  await loadWeek();
+  openCustomer(nn);
 }
 async function deleteItem(i) {
   const it = dItems[i];
