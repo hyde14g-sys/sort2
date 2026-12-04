@@ -88,7 +88,7 @@
 </head>
 <body>
 <header>
-  <h1>📦 分貨 <small>v2.14</small></h1>
+  <h1>📦 分貨 <small>v2.15</small></h1>
   <span id="qBadge">☁️ 0</span>
   <select id="weekSel" onchange="changeWeek(this.value)"></select>
 </header>
@@ -591,6 +591,7 @@ async function startCamera(deviceId) {
     if (stream) stream.getTracks().forEach(t => t.stop());
     const v = deviceId ? { deviceId: { exact: deviceId } } : { facingMode: { ideal: 'environment' } };
     stream = await navigator.mediaDevices.getUserMedia({ video: { ...v, width: { ideal: 1920 }, height: { ideal: 1080 } }, audio: false });
+    if (document.hidden) { stream.getTracks().forEach(t => t.stop()); stream = null; return; }   // v2.15：開到一半就切走了 → 馬上放掉
     $('video').srcObject = stream;
     const id = stream.getVideoTracks()[0].getSettings().deviceId;
     if (deviceId) localStorage.setItem('sort2_cam', deviceId);
@@ -602,6 +603,12 @@ async function startCamera(deviceId) {
     setStatus('⚠️ 無法開啟相機：' + e.message, true);
   }
 }
+// v2.15：切到別的分頁／App（例如史塔兔、Messenger）時把相機關掉，讓別的網頁能用；回來再自動打開
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) { if (stream) { stream.getTracks().forEach(t => t.stop()); stream = null; $('video').srcObject = null; } }
+  else if (!stream && window.firebaseReady) startCamera(localStorage.getItem('sort2_cam') || undefined);
+});
+window.addEventListener('pagehide', () => { if (stream) { stream.getTracks().forEach(t => t.stop()); stream = null; } });
 function setStatus(t, bad) { const s = $('status'); s.textContent = t; s.style.color = bad ? 'var(--red)' : 'var(--text)'; }
 function grabFrame(maxW) {
   const v = $('video'); if (!v.videoWidth) return null;
